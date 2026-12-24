@@ -1,0 +1,170 @@
+// What must hold for any input: the output is in a grammar that leaves a browser no choice, names
+// only what the policy allows, and doesn't change when cleaned again. Plain seeded tests rather
+// than `pkg/verify`, so that the package has no dependencies and its tests run offline.
+namespace html_sanitizer
+
+priv const PIECES: [str; 96] = [
+    "<", ">", "/", "</", "<!--", "-->", "--!>", "<!", "<?", "<![CDATA[", "]]>", "\"", "'", "`", "=",
+    " ", "\n", "\t", "\u{c}", "\r", "\u{0}", "\u{1b}", "&", "&#", "&lt;", "&#60;", "&quot;", "&#x3c",
+    "&amp;", "&Tab;", "&colon;", "&NewLine;", "é", "\u{2028}", "x", "a", "b>", "javascript:", "JaVa",
+    "script:", "data:", "https:", "https://h/", "//", "\\\\", "C|", "#", "?", " href=", " HREF=\"",
+    " src='", " title=", " title=\"", " class=language-", " onclick=x", " style=x", " id=x", " type=checkbox",
+    "<a", "<a href=x>", "</a>", "<b>", "</b>", "<p>", "</p>", "<li>", "<ul>", "</ul>", "<div>", "</div>",
+    "<table>", "</table>", "<tr>", "<td>", "<caption>", "<col>", "<h1>", "<h2>", "<ruby>", "<rt>",
+    "<img", "<input", "<br/>", "</br>", "<script>", "</script>", "<style>", "</style>", "<svg>", "</svg>",
+    "<math>", "<title>", "<textarea>", "<noscript>", "<template>", "<plaintext>",
+]
+
+/// Input `size` steps long: pieces of markup, single characters and invalid UTF-8.
+priv fn hostile(mut rng: std.rand.Rng, size: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..size {
+        match rng.below(12) {
+            0 => bytes.push_byte(rng.below(256).to_u8()),
+            1 => bytes.push_byte(rng.below(128).to_u8()),
+            _ => bytes.push_str(PIECES[rng.below(PIECES.len())]),
+        }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// What is wrong with `html` as output of the default policy, or `""`. Written apart from the
+/// sanitizer: it accepts one spelling of everything and refuses the rest.
+priv fn fault(html: str) -> str {
+    let open: Vec<str> = []
+    let at: u64 = 0
+    let bytes: [u8] = html
+    while at < bytes.len() {
+        if bytes[at] != '<' {
+            let end = std.bytes.find_byte(bytes, at, bytes.len(), '<')
+            if !is_escaped(html[at..end]) { return "text at $at" }
+            at = end
+            continue
+        }
+        // No `>` is ever left bare inside a tag.
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '>')
+        if end == bytes.len() { return "no end of the tag at $at" }
+        let tag = html[at + 1..end].clone()
+        at = end + 1
+        if tag.starts_with("/") {
+            let .Ok(last) = try open.pop() else { return "unmatched <$tag>" }
+            if tag != "/$last" { return "<$tag> closes $last" }
+            continue
+        }
+        let parts = tag.split("\"")
+        let words = parts[0].split(" ")
+        let name = words[0].clone()
+        let attrs: Option<str> = .None
+        for (allowed, its) in DEFAULT_TAGS { if allowed == name && name != "*" { attrs = .Some(its.clone()) } }
+        let .Some(own) = attrs else { return "<$name> isn't allowed" }
+        // `a href="x" rel="y"` splits into `a href=`, `x`, ` rel=`, `y` and an empty rest.
+        if parts.len() % 2 == 0 || (parts.len() > 1 && parts[parts.len() - 1] != "") { return "quotes in <$tag>" }
+        if parts.len() == 1 && words.len() != 1 { return "a bare attribute in <$tag>" }
+        let seen: Vec<str> = []
+        let i: u64 = 0
+        while i + 1 < parts.len() {
+            let head = if i == 0 { parts[0][name.len()..].clone() } else { parts[i].clone() }
+            if !head.starts_with(" ") || !head.ends_with("=") { return "`$head` in <$tag>" }
+            let attr = head[1..head.len() - 1].clone()
+            let value = parts[i + 1].clone()
+            if seen.contains(attr) { return "$attr twice in <$tag>" }
+            if !is_escaped(value) { return "$attr of <$tag>" }
+            let ok = match attr {
+                "class" => name == "code" && value.starts_with("language-"),
+                "rel" => name == "a" && value == "noopener noreferrer nofollow" && seen.contains("href"),
+                "type" => value == "checkbox" || name == "ol",
+                "checked" | "disabled" => name == "input" && value == "",
+                "href" | "src" | "cite" => own.split(" ").contains(attr) && is_safe_url(value),
+                _ => attr != "" && ("title lang dir".split(" ").contains(attr) || own.split(" ").contains(attr)),
+            }
+            if !ok { return "$attr=\"$value\" on <$name>" }
+            seen.push(attr)
+            i += 2
+        }
+        if name == "a" && seen.contains("href") && !seen.contains("rel") { return "no rel in <$tag>" }
+        if !has(["br", "col", "hr", "img", "input", "wbr"], name) { open.push(name) }
+    }
+    if open.is_empty() { "" } else { "unclosed elements" }
+}
+
+/// Whether `text` holds no markup, quotes or control characters, and `&` only in our own escapes.
+priv fn is_escaped(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < ' ' && b != '\n' && b != '\t' && b != 0x0C { return false }
+        if b == 0x7F || b == '<' || b == '>' || b == '"' || b == '\'' || b == '`' { return false }
+        if b == '&' {
+            let known = false
+            for escape in ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#96;"] {
+                if std.bytes.starts_with(bytes[i..], escape) { known = true }
+            }
+            if !known { return false }
+        }
+    }
+    true
+}
+
+/// Whether the escaped URL `value` is `http`, `https`, `mailto` or can't have a scheme.
+priv fn is_safe_url(value: str) -> bool {
+    let url = std.text.ascii_lower_str(value)
+    for start in ["http://", "https://", "mailto:"] { if url.starts_with(start) { return true } }
+    let first = url.split("/")[0].split("?")[0].split("#")[0].clone()
+    !first.contains(":") && !first.contains("|") && !url.starts_with("\\\\") && !url.starts_with("/\\")
+        && !url.starts_with("\\/")
+}
+
+test "any input gives clean, stable output"(seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let extended = Policy.default()
+    extended.allow_tags(["form", "button", "select", "option", "optgroup", "video", "section", "nobr"])?
+    extended.id_prefix = .Some("u-")
+    for _ in 0..500 {
+        let size = 1 + rng.below(40)
+        let input = hostile(mut rng, size)
+        let once = clean(input)
+        std.test.assert_eq_str("$input -> $once", fault(once), "")
+        std.test.assert_eq_str(input, clean(once), once)
+        let text = clean_with(input, Policy.strict())
+        assert is_escaped(text)
+        assert clean_with(text, Policy.strict()) == text
+        let wide = clean_with(input, extended)
+        std.test.assert_eq_str(input, clean_with(wide, extended), wide)
+    }
+}
+
+test "the check itself finds faults" {
+    for bad in [
+        "<b>", "</b>", "<b><i></b></i>", "<x></x>", "<b onclick=\"x\"></b>", "<b title=x></b>", "a > b", "&copy;",
+        "<b title=\"a\"title=\"b\"></b>", "<a href=\"javascript:x\"></a>", "<a href=\"https://x\"></a>", "<!-- -->",
+        "<b title=\"x\" title=\"y\"></b>", "<b title></b>", "<B></B>", "<br/>", "\u{0}", "<script></script>",
+    ] {
+        assert fault(bad) != ""
+    }
+}
+
+/// The best of five times to clean `input`.
+priv fn best_ns(input: str) -> u64 {
+    let best = std.u64.MAX
+    for _ in 0..5 {
+        let from = std.perf.now_ns()
+        let _ = clean(input)
+        best = std.num.min(best, std.perf.now_ns() - from)
+    }
+    best
+}
+
+test "time grows with the length of hostile input" {
+    for piece in [
+        "<", "<a ", "<b>", "</b>", "<p>", "<li>", "<table>", "<!--", "<!-- -->", "<a title=\"", "<a title=x x=y>", "&", "&#",
+        "&#x1", "&amp", "&notit", "<svg>", "<svg a=b/>", "<script>", "<script><!--", "<!--<script>", "<style></styl",
+        "\"", "'", "\r", "\u{0}", "a:", "<b class='x", "<a href=x", "<div><p>", "<td>", "<b><b-b>", "<a href=", "é",
+    ] {
+        let small = best_ns(piece.repeat(60_000 / piece.len()))
+        let large = best_ns(piece.repeat(240_000 / piece.len()))
+        // Linear is 4 times, quadratic 16. A failure names the piece and both times.
+        let verdict = if large < 9 * small + 2_000_000 { "linear" } else { "$small ns, then $large ns" }
+        std.test.assert_eq_str(piece, verdict, "linear")
+    }
+    assert clean("<b${" title=x lang=y z=w".repeat(12_000)}>") == "<b title=\"x\" lang=\"y\"></b>"
+}

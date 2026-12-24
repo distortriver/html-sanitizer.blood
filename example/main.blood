@@ -1,0 +1,31 @@
+/// Cleans the HTML on standard input for a comment section, and writes it to standard output:
+/// `echo '<b id=x onclick=x>Hi<script>x</script>' | blood run sanitize_example.main`
+namespace sanitize_example
+
+fn comment_policy() -> html_sanitizer.Policy fails { html_sanitizer.Error } {
+    let p = html_sanitizer.Policy.default()
+    p.allow_tags(["video"])?
+    p.allow_attrs("video", ["src", "controls"])?
+    p.drop_tags(["img"])?
+    p.id_prefix = .Some("comment-")
+    p
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Ok(policy) = try comment_policy() else {
+            std.sys.Stdio.eprintln("the policy names something no policy can allow")
+            return 1
+        }
+        let input = std.bytes.Bytes.new()
+        try {
+            while std.sys.Stdio.read_in(mut input)? > 0 {}
+            // Text that isn't UTF-8 is repaired first.
+            let html = std.text.from_utf8_lossy(input.view_of())
+            std.sys.Stdio.write_out(html_sanitizer.clean_with(html, policy))?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

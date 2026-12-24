@@ -1,0 +1,225 @@
+namespace html_sanitizer
+
+/// Why a policy refused a name.
+@derive(Eq, Show)
+pub enum Error {
+    /// The tag, attribute or scheme runs script, loads a document or changes how a browser parses
+    /// what follows, so no policy can allow it.
+    Forbidden { name: str }
+    /// The name isn't spelled as a lowercase tag, attribute, scheme or single class.
+    Malformed { name: str }
+    /// Attributes or classes were given for a tag the policy doesn't allow.
+    TagNotAllowed { tag: str }
+}
+
+/// What happens to a URL without a scheme, such as `/about`, `#top` or `//host/x`.
+@derive(Eq, Show)
+pub enum Relative {
+    /// Keep it. `//host/x` counts as `https` and needs that scheme allowed.
+    Allow
+    /// Drop the attribute.
+    Deny
+    /// Make it absolute against `base`, and drop the attribute when that fails.
+    Resolve { base: str }
+}
+
+/// An allowlist: whatever it doesn't name is removed. Start from [[Policy.default]] or
+/// [[Policy.strict]], extend it, and share one value between calls to [[clean_with]].
+pub struct Policy {
+    priv tags: Map<str, Rule>
+    priv dropped: Set<str>
+    priv schemes: Vec<str>
+    /// How to treat URLs without a scheme.
+    pub relative: Relative = .Allow
+    /// The `rel` forced on every link with an `href`; `""` leaves links alone.
+    pub link_rel: str = "noopener noreferrer nofollow"
+    /// `.Some(prefix)` keeps `id` (and `name` on `a`), puts `prefix` in front of the value and of
+    /// same-page `#links`, so content can't take over an id or a global of the page. `.None` drops
+    /// ids.
+    pub id_prefix: Option<str> = .None
+}
+
+/// What one tag may carry. The entry named `*` holds what every tag may carry.
+priv struct Rule {
+    attrs: Vec<str> = []
+    classes: Vec<str> = []
+}
+
+/// Tags no policy can allow: raw text, whose content a browser reads by other rules; foreign
+/// content; documents and what embeds them; and tags that act on the whole page.
+priv const FORBIDDEN_TAGS: [str; 26] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+    "plaintext", "svg", "math", "template", "html", "head", "body", "frameset", "frame", "base",
+    "meta", "link", "object", "embed", "applet", "param", "image",
+]
+
+/// Attributes no policy can allow, besides `on*`: they hold CSS, markup or lists of URLs, or load
+/// code. `class`, `id` and `name` have settings of their own.
+priv const FORBIDDEN_ATTRS: [str; 13] = [
+    "style", "srcdoc", "srcset", "imagesrcset", "ping", "attributionsrc", "archive", "http-equiv",
+    "is", "nonce", "class", "id", "name",
+]
+
+priv const FORBIDDEN_SCHEMES: [str; 5] = ["javascript", "vbscript", "livescript", "data", "blob"]
+
+/// The tags of [[Policy.default]], each with the attributes it may carry.
+priv const DEFAULT_TAGS: [(str, str); 66] = [
+    ("*", "title lang dir"),
+    ("a", "href"),
+    ("abbr", ""),
+    ("b", ""),
+    ("bdi", ""),
+    ("bdo", ""),
+    ("blockquote", "cite"),
+    ("br", ""),
+    ("caption", ""),
+    ("cite", ""),
+    ("code", ""),
+    ("col", "span"),
+    ("colgroup", "span"),
+    ("dd", ""),
+    ("del", "cite datetime"),
+    ("details", "open"),
+    ("dfn", ""),
+    ("div", ""),
+    ("dl", ""),
+    ("dt", ""),
+    ("em", ""),
+    ("figcaption", ""),
+    ("figure", ""),
+    ("h1", ""),
+    ("h2", ""),
+    ("h3", ""),
+    ("h4", ""),
+    ("h5", ""),
+    ("h6", ""),
+    ("hr", ""),
+    ("i", ""),
+    ("img", "src alt width height"),
+    ("input", ""),
+    ("ins", "cite datetime"),
+    ("kbd", ""),
+    ("li", "value"),
+    ("mark", ""),
+    ("ol", "start type reversed"),
+    ("p", ""),
+    ("pre", ""),
+    ("q", "cite"),
+    ("rp", ""),
+    ("rt", ""),
+    ("ruby", ""),
+    ("s", ""),
+    ("samp", ""),
+    ("small", ""),
+    ("span", ""),
+    ("strike", ""),
+    ("strong", ""),
+    ("sub", ""),
+    ("summary", ""),
+    ("sup", ""),
+    ("table", ""),
+    ("tbody", ""),
+    ("td", "align colspan rowspan headers"),
+    ("tfoot", ""),
+    ("th", "align colspan rowspan headers scope"),
+    ("thead", ""),
+    ("time", "datetime"),
+    ("tr", ""),
+    ("tt", ""),
+    ("u", ""),
+    ("ul", ""),
+    ("var", ""),
+    ("wbr", ""),
+]
+
+/// Text only: every tag goes and its text stays, except inside tags dropped whole.
+pub fn Policy.strict() -> Policy {
+    let p = Policy { tags: Map.new(), dropped: Set.new(), schemes: ["http", "https", "mailto"] }
+    p.tags.insert("*", Rule {})
+    for tag in ["svg", "math", "template"] { let _ = p.dropped.insert(tag.clone()) }
+    p
+}
+
+/// For comments and rendered Markdown: text formatting, headings, lists, tables, links, images,
+/// `language-*` classes on `code`, and GFM task boxes.
+pub fn Policy.default() -> Policy {
+    let p = Policy.strict()
+    for (tag, attrs) in DEFAULT_TAGS {
+        p.tags.insert(tag.clone(), Rule { attrs: attrs.split(" ") })
+    }
+    p.tags.insert("code", Rule { classes: ["language-*"] })
+    p
+}
+
+/// Allows `tags`, with only the attributes `*` has until [[Policy.allow_attrs]] adds some.
+/// `input` is always written as a disabled checkbox, whatever its attributes.
+pub fn Policy.allow_tags(mut p: Policy, tags: [str]) fails { Error } {
+    for tag in tags {
+        if !is_name(tag, "-") { fail .Malformed { name: tag.clone() } }
+        if has(FORBIDDEN_TAGS, tag) { fail .Forbidden { name: tag.clone() } }
+        let _ = p.dropped.remove(tag)
+        if !p.tags.contains(tag) { p.tags.insert(tag.clone(), Rule {}) }
+    }
+}
+
+/// Removes `tags` together with everything inside them, instead of keeping their text.
+pub fn Policy.drop_tags(mut p: Policy, tags: [str]) fails { Error } {
+    for tag in tags {
+        if !is_name(tag, "-") { fail .Malformed { name: tag.clone() } }
+        let _ = p.tags.remove(tag)
+        let _ = p.dropped.insert(tag.clone())
+    }
+}
+
+/// Allows `attrs` on `tag`, or on every allowed tag for `"*"`. Names are exact: allowing all of
+/// `data-*` would hand content the hooks of the page's scripts. URL attributes stay checked.
+pub fn Policy.allow_attrs(mut p: Policy, tag: str, attrs: [str]) fails { Error } {
+    for attr in attrs {
+        if !is_name(attr, "-") { fail .Malformed { name: attr.clone() } }
+        if attr.starts_with("on") || has(FORBIDDEN_ATTRS, attr) {
+            fail .Forbidden { name: attr.clone() }
+        }
+    }
+    let found = p.tags.modify(tag) { mut rule =>
+        for attr in attrs { rule.attrs.push(attr.clone()) }
+    }
+    if !found { fail .TagNotAllowed { tag: tag.clone() } }
+}
+
+/// Allows `classes` on `tag`, or on every allowed tag for `"*"`. A trailing `*` matches any ending.
+pub fn Policy.allow_classes(mut p: Policy, tag: str, classes: [str]) fails { Error } {
+    for class in classes {
+        let words = std.text.split_whitespace(class)
+        if words.len() != 1 || words[0] != class { fail .Malformed { name: class.clone() } }
+    }
+    let found = p.tags.modify(tag) { mut rule =>
+        for class in classes { rule.classes.push(class.clone()) }
+    }
+    if !found { fail .TagNotAllowed { tag: tag.clone() } }
+}
+
+/// Replaces the allowed URL schemes, which start as `http`, `https` and `mailto`.
+pub fn Policy.set_schemes(mut p: Policy, schemes: [str]) fails { Error } {
+    for scheme in schemes {
+        if !is_name(scheme, "+-.") { fail .Malformed { name: scheme.clone() } }
+        if has(FORBIDDEN_SCHEMES, scheme) { fail .Forbidden { name: scheme.clone() } }
+    }
+    p.schemes = [scheme.clone() for scheme in schemes]
+}
+
+/// Whether `name` is a lowercase ASCII letter, then lowercase letters, digits and `extra`.
+priv fn is_name(name: str, extra: str) -> bool {
+    let bytes: [u8] = name
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let listed = std.bytes.find_byte(extra, 0, extra.len(), b) < extra.len()
+        let later = listed || std.text.is_ascii_digit(b)
+        if !std.text.is_ascii_lower(b) && !(i > 0 && later) { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn has(list: [str], name: str) -> bool {
+    for item in list { if item == name { return true } }
+    false
+}

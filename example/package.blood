@@ -1,0 +1,6 @@
+Package {
+    name: "sanitize_example"
+    entry: "sanitize_example.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "html_sanitizer", source: .Path { path: ".." } }]
+}

@@ -1,0 +1,106 @@
+// Cases from the test suite of ammonia (https://github.com/rust-ammonia/ammonia, src/lib.rs),
+// Copyright (c) 2015-2022 The ammonia Developers, MIT (see NOTICE). Where the two packages differ
+// by design, the expected result is this package's: `rel` also says `nofollow` and needs an `href`,
+// raw text and foreign elements can't be allowed, and a browser is left to add `tbody`.
+namespace html_sanitizer
+
+priv const AMMONIA: [(str, str); 21] = [
+    ("1 < 2", "1 &lt; 2"),
+    ("an <script>evil()</script> example", "an  example"),
+    (
+        "a <a href=\"http://www.google.com\">good</a> example",
+        "a <a href=\"http://www.google.com\" rel=\"noopener noreferrer nofollow\">good</a> example",
+    ),
+    (
+        "an <a onclick=\"evil()\" href=\"http://www.google.com\">evil</a> example",
+        "an <a href=\"http://www.google.com\" rel=\"noopener noreferrer nofollow\">evil</a> example",
+    ),
+    ("an <a href=\"javascript:evil()\">evil</a> example", "an <a>evil</a> example"),
+    (
+        "a <q cite=\"https://example.com\">good</q> example",
+        "a <q cite=\"https://example.com\">good</q> example",
+    ),
+    ("an <q cite=\"javascript:evil()\">evil</q> example", "an <q>evil</q> example"),
+    (
+        "an <blockquote cite=\"javascript:evil()\">evil</blockquote> example",
+        "an <blockquote>evil</blockquote> example",
+    ),
+    ("an <ins cite=\"javascript:evil()\">evil</ins> example", "an <ins>evil</ins> example"),
+    ("an <del cite=\"javascript:evil()\">evil</del> example", "an <del>evil</del> example"),
+    ("<b>AWESOME!", "<b>AWESOME!</b>"),
+    ("<table border=\"1\"><tr></tr></table>", "<table><tr></tr></table>"),
+    ("<b title='\"'>contents</b>", "<b title=\"&quot;\">contents</b>"),
+    ("<br>", "<br>"),
+    (
+        "<a href=\"&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A&#x61&#x6C&#x65&#x72&#x74&#x28&#x27&#x58&#x53&#x53&#x27&#x29\">Click me!</a>",
+        "<a>Click me!</a>",
+    ),
+    ("<bad><evil>a</evil>b</bad>", "ab"),
+    ("<a href=test rel=\"garbage\">x</a>", "<a href=\"test\" rel=\"noopener noreferrer nofollow\">x</a>"),
+    ("<em>This is</em><script><a>Hello!</a></script><p>still here!</p>", "<em>This is</em><p>still here!</p>"),
+    ("<svg><iframe><a title=\"</iframe><img src onerror=alert(1)>\">test", ""),
+    (
+        "<svg><?xml-stylesheet ><img src=x onerror=\"alert('Ammonia bypassed!!!')\"> ?></svg>",
+        "",
+    ),
+    ("\n<select><style></select><img src onerror=xss()></style></select>\n", "\n\n"),
+]
+
+test "ammonia's cases for the default policy" {
+    for (input, want) in AMMONIA { std.test.assert_eq_str(input, clean(input), want) }
+}
+
+test "ammonia's deep nesting" {
+    let want = "${"<b>".repeat(MAX_DEPTH)}${"</b>".repeat(MAX_DEPTH)}"
+    assert clean("<b>".repeat(60_000)) == want
+    assert clean("<b><b-b>".repeat(35_000)) == want
+    assert clean("<b-b>".repeat(60_000)) == ""
+}
+
+test "ammonia's relative URLs" {
+    let link = "<a href=test>Test</a>"
+    let p = Policy.default()
+    p.link_rel = ""
+    assert clean_with(link, p) == "<a href=\"test\">Test</a>"
+    assert clean_with("<a href=test rel=\"garbage\">Test</a>", p) == "<a href=\"test\">Test</a>"
+    p.relative = .Deny
+    assert clean_with(link, p) == "<a>Test</a>"
+    p.relative = .Resolve { base: "http://example.com/" }
+    assert clean_with(link, p) == "<a href=\"http://example.com/test\">Test</a>"
+    assert clean_with("<a href=\"\\\\\"https://example.com\\\\\"\">test</a>", p) == "<a>test</a>"
+}
+
+test "ammonia's classes" {
+    let p = Policy.default()
+    p.link_rel = ""
+    p.allow_classes("p", ["foo", "bar", "a", "b", "c", "d", "e", "f", "g"])?
+    p.allow_classes("a", ["baz"])?
+    assert clean_with("<p class=\"foo bar\"><a class=\"baz bleh\">Hey</a></p>", p)
+        == "<p class=\"foo bar\"><a class=\"baz\">Hey</a></p>"
+    // Only ASCII whitespace separates classes, and other control characters are gone by then.
+    assert clean_with("<p class=\"a\tb\nc\u{c}d\re f\u{b} g\u{2000}\">", p)
+        == "<p class=\"a b c d e f\"></p>"
+}
+
+test "ammonia's ids" {
+    let p = Policy.default()
+    p.id_prefix = .Some("prefix-")
+    assert clean_with("<a id=\"hello\"></a>", p) == "<a id=\"prefix-hello\"></a>"
+    assert clean_with("<a id=\"prefix-hello\"></a>", p) == "<a id=\"prefix-hello\"></a>"
+}
+
+test "ammonia's object data is a URL on any tag" {
+    let p = Policy.strict()
+    p.allow_tags(["span"])?
+    p.allow_attrs("*", ["data"])?
+    assert clean_with("<span data=\"javascript:evil()\">Test</span><object data=\"javascript:evil()\"></object>M", p)
+        == "<span>Test</span>M"
+}
+
+test "ammonia's select" {
+    let p = Policy.default()
+    p.allow_tags(["select", "selectedcontent", "option"])?
+    let want = "<select><selectedcontent></selectedcontent><option>X</option></select>"
+    assert clean_with("<select><selectedcontent></selectedcontent><option>X", p) == want
+    assert clean_with(want, p) == want
+}

@@ -1,0 +1,193 @@
+namespace html_sanitizer
+
+priv fn check_all(cases: [(str, str)], policy: Policy) needs { std.test.Asserts } {
+    for (input, want) in cases { std.test.assert_eq_str(input, clean_with(input, policy), want) }
+}
+
+/// The default policy without `rel`, so that links are short.
+priv fn plain() -> Policy {
+    let p = Policy.default()
+    p.link_rel = ""
+    p
+}
+
+test "the README's example" {
+    assert clean("<p onclick=x>Hi <a href='java&#10;script:x'>you</a><script>x</script>")
+        == "<p>Hi <a>you</a></p>"
+}
+
+test "comments, doctypes and stray markup end where a browser ends them" {
+    check_all([
+        ("a<!-->b<!--->c<!-- > --!>d<!--e--!-->f<!--<!-->g<!---!>h-->i", "abcdfgi"),
+        ("<!DOCTYPE html PUBLIC \">\">x", "&quot;&gt;x"),
+        ("<?php echo '>' ?>x", "&#39; ?&gt;x"),
+        ("<![CDATA[<b>x</b>]]>", "x]]&gt;"),
+        ("</!-- ><b>-->", "<b>--&gt;</b>"),
+        ("a < b <3 <> </> </ x> <", "a &lt; b &lt;3 &lt;&gt;   &lt;"),
+        ("</", "&lt;/"),
+        ("x<!--", "x"),
+        ("x<!-- <b>y", "x"),
+        ("x<a href='y>z</a>", "x"),
+        ("x<b title=\"", "x"),
+        ("x<b", "x"),
+    ], plain())
+}
+
+test "attributes are read as a browser reads them" {
+    check_all([
+        ("<A / / HREF / = / 'x' TITLE>y", "<a href=\"\" title=\"\">y</a>"),
+        ("<a href=\"x\"title='y'lang=z>", "<a href=\"x\" title=\"y\" lang=\"z\"></a>"),
+        ("<a title=x`onmouseover=alert(1)>", "<a title=\"x&#96;onmouseover=alert(1)\"></a>"),
+        ("<a =href=x title==y>", "<a title=\"=y\"></a>"),
+        ("<a href=x href=y HREF=z>", "<a href=\"x\"></a>"),
+        ("<a href=javascript:x href=y>", "<a></a>"),
+        ("<img\u{b}src=x><img\u{c}src=x>", "<img src=\"x\">"),
+        ("<a title='\"><script>alert(1)</script>'>", "<a title=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\"></a>"),
+        ("<b title=\"a&copy=b&copyc&copy;&amp;lt;\">", "<b title=\"a&amp;copy=b&amp;copyc\u{a9}&amp;lt;\"></b>"),
+        ("<details open><b/>x", "<details open=\"\"><b>x</b></details>"),
+    ], plain())
+}
+
+test "control characters go and character references are decoded once" {
+    check_all([
+        ("a\u{0}b\u{1b}$$@c\u{7f}d\re\r\nf&#13;&#10;g", "ab$$@cd\ne\nf\ng"),
+        ("&#0;&#x80;&#xD800;&#x110000;&#99999999999999999999;", "\u{fffd}\u{20ac}\u{fffd}\u{fffd}\u{fffd}"),
+        ("&notit;&nbsp;&mdash;&bogus;&", "\u{ac}it;\u{a0}\u{2014}&amp;bogus;&amp;"),
+        ("&amp;lt;b&amp;gt;", "&amp;lt;b&amp;gt;"),
+        ("&<!-- -->lt;b", "&amp;lt;b"),
+        ("<scr\u{0}ipt>x</script>", "x"),
+    ], plain())
+}
+
+test "tags dropped whole" {
+    check_all([
+        ("a<script>b</SCRIPT\n>c<style>d</styles></style x='>'>e", "ace"),
+        ("a<script><!--<script>b</script>c--></script>d", "ad"),
+        ("a<script><!--><script></script>b", "ab"),
+        ("a<textarea><b>c</textarea>d<title><i>e</title>f", "adf"),
+        ("a<noscript><b>c</noscript>d<iframe>e</iframe>f<xmp><b></xmp>g", "adfg"),
+        ("a<svg><svg/><svg></svg>b</svg>c<math/>d<svg a=/>e</svg>f", "acdf"),
+        ("a<svg><title><b>x</svg>b<template><script></template></script></template>c", "abc"),
+        ("a<plaintext>b</plaintext>c", "a"),
+        ("a<svg>b", "a"),
+    ], plain())
+}
+
+test "tags nest as a browser nests them" {
+    check_all([
+        ("<p>a<p>b<div>c</p>d", "<p>a</p><p>b</p><div>cd</div>"),
+        ("<ul><li>a<li>b<ul><li>c</ul><li>d", "<ul><li>a</li><li>b<ul><li>c</li></ul></li><li>d</li></ul>"),
+        ("<dl><dt>a<dd>b<dt>c", "<dl><dt>a</dt><dd>b</dd><dt>c</dt></dl>"),
+        ("<h1>a<h2>b</h1>c", "<h1>a</h1><h2>bc</h2>"),
+        ("<a href=x>a<b>b<a href=y>c", "<a href=\"x\">a<b>b</b></a><a href=\"y\">c</a>"),
+        ("<b><i>a</b>b</i>", "<b><i>a</i></b>b"),
+        ("<table><tr><td>a<td>b<tr><th>c</table>d", "<table><tr><td>a</td><td>b</td></tr><tr><th>c</th></tr></table>d"),
+        ("<table><tr><td></div></p><table><td>a</table>b", "<table><tr><td><table><td>a</td></table>b</td></tr></table>"),
+        ("<div><table><tr><td></div>a", "<div><table><tr><td>a</td></tr></table></div>"),
+        ("a<td>b<tr>c", "abc"),
+        ("<ruby>a<rp>(<rt>b<rp>)", "<ruby>a<rp>(</rp><rt>b</rt><rp>)</rp></ruby>"),
+        ("a</br>b</p>c", "a<br>bc"),
+    ], plain())
+}
+
+test "too deep elements lose their tags" {
+    let deep = clean("${"<div>".repeat(1000)}x")
+    assert deep == "${"<div>".repeat(MAX_DEPTH)}x${"</div>".repeat(MAX_DEPTH)}"
+    assert clean(deep) == deep
+}
+
+test "URLs with a scheme" {
+    for bad in [
+        "javascript:alert(1)", "JaVaScRiPt:alert(1)", " \u{1}\u{1f}javascript:alert(1)", "java\nscript:x",
+        "java&Tab;script&colon;x", "java&NewLine;script:x", "&#106avascript:x", "javascript&#58x",
+        "java\u{0}script:x", "\u{a0}javascript:x", "\u{feff}javascript:x", "vbscript:x", "data:text/html,x",
+        "data:image/svg+xml,x", "blob:x", "file:///x", "view-source:x", "x:y", "a b:c", ":x",
+        // Chromium on Windows makes `file` URLs of these.
+        "\\\\host\\share", "C|/x", "c:/x", "https:c|/x",
+        // Relative to a page with the same scheme.
+        "https:x", "https:/x", "https:\\\\x",
+    ] {
+        std.test.assert_eq_str(bad, clean("<a href=\"$bad\">"), "<a></a>")
+    }
+    check_all([
+        ("<a href=' HTTPS://x/\ta\nb '>", "<a href=\"HTTPS://x/ab\"></a>"),
+        ("<a href=mailto:a@b.c?subject=x&body=y>", "<a href=\"mailto:a@b.c?subject=x&amp;body=y\"></a>"),
+        ("<a href='?a:b'><a href='/a:b'><a href='#a:b'>", "<a href=\"?a:b\"></a><a href=\"/a:b\"></a><a href=\"#a:b\"></a>"),
+        ("<a href=javascript%3Aalert(1)>", "<a href=\"javascript%3Aalert(1)\"></a>"),
+        ("<img src=data:image/png;base64,AAAA alt=x>", "<img alt=\"x\">"),
+    ], plain())
+}
+
+test "URLs without a scheme" {
+    let p = plain()
+    let links = "<a href=/x>1</a><a href=//h/x>2</a><a href=/\\h>3</a><a href='#x'>4</a><a href>5</a>"
+    assert clean_with(links, p)
+        == "<a href=\"/x\">1</a><a href=\"//h/x\">2</a><a>3</a><a href=\"#x\">4</a><a href=\"\">5</a>"
+    p.set_schemes(["mailto"])?
+    assert clean_with("<a href=//h/x>2</a><a href=http://h>3</a>", p) == "<a>2</a><a>3</a>"
+    p = plain()
+    p.relative = .Deny
+    assert clean_with(links, p) == "<a>1</a><a>2</a><a>3</a><a>4</a><a>5</a>"
+    p.relative = .Resolve { base: "https://h/a/b?c" }
+    assert clean_with("<a href=x>1</a><a href='?d'>2</a><a href='#e'>3</a><a href=//i/>4</a>", p)
+        == "<a href=\"https://h/a/x\">1</a><a href=\"https://h/a/b?d\">2</a><a href=\"https://h/a/b?c#e\">3</a><a href=\"https://i/\">4</a>"
+    p.relative = .Resolve { base: "not a base" }
+    assert clean_with("<a href=x>1</a>", p) == "<a>1</a>"
+}
+
+test "strict keeps only text" {
+    let p = Policy.strict()
+    assert clean_with("<p title=x>1 &lt; 2</p><br><script>3</script><img src=x>4", p) == "1 &lt; 24"
+}
+
+test "a Markdown page passes unchanged" {
+    let html = "<h1>T</h1>\n<p>a <strong>b</strong> <a href=\"https://x\" rel=\"noopener noreferrer nofollow\">c</a></p>\n<pre><code class=\"language-rust\">let x = &amp;y\n</code></pre>\n<ul>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\"> d</li>\n</ul>\n<table>\n<thead>\n<tr>\n<th align=\"left\">e</th>\n</tr>\n</thead>\n</table>\n<p><img src=\"/i.png\" alt=\"f\"></p>\n<hr>"
+    std.test.assert_eq_str("markdown", clean(html), html)
+    assert clean("<code class='language-c evil'>") == "<code class=\"language-c\"></code>"
+    assert clean("<input type=text name=q value=x>") == ""
+}
+
+test "a policy extended" {
+    let p = plain()
+    p.allow_tags(["video", "x-note"])?
+    p.allow_attrs("video", ["src", "poster"])?
+    p.allow_attrs("*", ["role"])?
+    p.allow_classes("*", ["btn", "hl-*"])?
+    p.drop_tags(["table", "img"])?
+    p.id_prefix = .Some("u-")
+    check_all([
+        ("<video src=x poster=javascript:x controls>", "<video src=\"x\"></video>"),
+        ("<x-note role=note title=t onclick=x>", "<x-note role=\"note\" title=\"t\"></x-note>"),
+        ("<p class='btn x hl-1'><p class=x>", "<p class=\"btn hl-1\"></p><p></p>"),
+        ("a<table>b<table>c</table>d</table>e<img src=x>f", "aef"),
+        ("<b id=x>", "<b id=\"u-x\"></b>"),
+        ("<b id=u-x name=y>", "<b id=\"u-x\"></b>"),
+        ("<b id=''><a name=y href=#x>", "<b><a name=\"u-y\" href=\"#u-x\"></a></b>"),
+        ("<a href=#><a href=/#x>", "<a href=\"#\"></a><a href=\"/#x\"></a>"),
+    ], p)
+    // The later of `allow_tags` and `drop_tags` counts.
+    p.allow_tags(["table"])?
+    assert clean_with("<table>", p) == "<table></table>"
+}
+
+test "names no policy takes" {
+    let p = Policy.default()
+    for tag in FORBIDDEN_TAGS {
+        assert (try { p.allow_tags([tag.clone()])? }).err() == .Some(.Forbidden { name: tag.clone() })
+    }
+    for tag in ["", "B", "b onclick", "b>", "*", "é", "1a"] {
+        assert (try { p.allow_tags([tag.clone()])? }).err() == .Some(.Malformed { name: tag.clone() })
+    }
+    for attr in ["onclick", "style", "srcset", "srcdoc", "id", "name", "class"] {
+        assert (try { p.allow_attrs("a", [attr.clone()])? }).err() == .Some(.Forbidden { name: attr.clone() })
+    }
+    for attr in ["", "Title", "x y", "x=", "data-*", "@click", "x:y"] {
+        assert (try { p.allow_attrs("a", [attr.clone()])? }).err() == .Some(.Malformed { name: attr.clone() })
+    }
+    assert (try { p.allow_classes("a", ["x y"])? }).err() == .Some(.Malformed { name: "x y" })
+    assert (try { p.allow_attrs("video", ["src"])? }).err() == .Some(.TagNotAllowed { tag: "video" })
+    assert (try { p.set_schemes(["javascript"])? }).err() == .Some(.Forbidden { name: "javascript" })
+    assert (try { p.set_schemes(["https:"])? }).err() == .Some(.Malformed { name: "https:" })
+    // A refused call changes nothing.
+    assert clean_with("<a href=https://x>", p).contains("https://x")
+}

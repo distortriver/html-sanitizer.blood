@@ -1,0 +1,503 @@
+/// Cleans untrusted HTML. The input is read with the tokenizer rules of the HTML standard, and the
+/// output is written afresh from what was read: balanced lowercase tags, attributes in double
+/// quotes, everything else escaped. No byte of a tag, attribute or comment is copied through.
+///
+/// Why a browser can't read the output differently: it never holds a comment, a raw text element
+/// or SVG and MathML, which are the only things that switch the tokenizer to other rules. So a
+/// browser finds exactly the tags written here, all of them allowed.
+namespace html_sanitizer
+
+/// Elements nested deeper than this lose their tags and keep their text. It bounds the work per
+/// tag, and stays clear of the 512 levels where browsers start to flatten a document.
+priv const MAX_DEPTH: u64 = 128
+
+/// Elements whose content is text up to their end tag, and never kept.
+priv const RAW_TEXT: [str; 9] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+]
+
+priv const VOID: [str; 12] = [
+    "area", "bgsound", "br", "col", "embed", "hr", "img", "input", "keygen", "source", "track",
+    "wbr",
+]
+
+/// Attributes that hold a URL, on whichever tag.
+priv const URL_ATTRS: [str; 15] = [
+    "action", "background", "cite", "codebase", "data", "dynsrc", "formaction", "href", "icon",
+    "longdesc", "lowsrc", "manifest", "poster", "profile", "src",
+]
+
+/// Schemes whose URLs name a host after `//`.
+priv const HOST_SCHEMES: [str; 5] = ["http", "https", "ftp", "ws", "wss"]
+
+/// Cleans `input` with [[Policy.default]]: text formatting, lists, tables, links and images stay,
+/// and scripts, styles, forms, frames and anything unknown go.
+pub fn clean(input: str) -> str {
+    clean_with(input, Policy.default())
+}
+
+/// Cleans `input` with `policy`. Cleaning the result again changes nothing. The result is meant to
+/// be put between tags of an HTML page, not inside an attribute, a script or an SVG.
+pub fn clean_with(input: str, policy: Policy) -> str {
+    let src: [u8] = input
+    let n = src.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let open: Vec<str> = []
+    let at: u64 = 0
+    while at < n {
+        let lt = std.bytes.find_byte(src, at, n, '<')
+        push_escaped(mut out, decoded(src[at..lt], .Data))
+        at = lt
+        if at < n {
+            match next_markup(src, mut at) {
+                .Text => out.push_str("&lt;"),
+                .Nothing => {}
+                .Start { name, attrs_at } => {
+                    if name == "plaintext" {
+                        at = n
+                    } else if has(RAW_TEXT, name) {
+                        skip_raw_text(src, mut at, name)
+                    } else if policy.dropped.contains(name) {
+                        skip_element(src, mut at, name, attrs_at)
+                    } else {
+                        write_start(mut out, mut open, policy, name, src, attrs_at)
+                    }
+                }
+                .End { name } => {
+                    // A browser reads `</br>` as `<br>`.
+                    if name == "br" {
+                        write_start(mut out, mut open, policy, name, src, n)
+                    } else if kept_after_end(open, name) is .Some(keep) {
+                        close_down_to(mut out, mut open, keep)
+                    }
+                }
+            }
+        }
+    }
+    close_down_to(mut out, mut open, 0)
+    out.into_str_lossy()
+}
+
+/// What a `<` turned out to start.
+priv enum Markup {
+    /// A literal `<`.
+    Text
+    /// A comment, a doctype, or a tag cut off by the end of the input.
+    Nothing
+    /// A start tag, with where its attributes begin.
+    Start { name: str, attrs_at: u64 }
+    End { name: str }
+}
+
+/// Reads the markup whose `<` is at `at`, and moves `at` past it.
+priv fn next_markup(src: [u8], mut at: u64) -> Markup {
+    let n = src.len()
+    let i = at + 1
+    let closing = i < n && src[i] == '/'
+    if closing { i += 1 }
+    if i < n && std.text.is_ascii_alpha(src[i]) {
+        let from = i
+        while i < n && !ends_name(src[i]) { i += 1 }
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(src[from..i]))
+        let attrs_at = i
+        at = i
+        loop {
+            match next_attr(src, mut at) {
+                .Attr { .. } => {}
+                .End { .. } => return if closing { .End { name } } else { .Start { name, attrs_at } },
+                .Eof => return .Nothing,
+            }
+        }
+    }
+    if i < n && (closing || src[i] == '!' || src[i] == '?') {
+        // `</3>` and `<!DOCTYPE>` end at the first `>`, whatever is in them.
+        let comment = !closing && std.bytes.starts_with(src[i..], b"!--")
+        at = if comment {
+            comment_end(src, i + 3)
+        } else {
+            std.num.min(std.bytes.find_byte(src, i, n, '>') + 1, n)
+        }
+        return .Nothing
+    }
+    at += 1
+    .Text
+}
+
+/// The offset past the comment whose `<!--` ends at `at`.
+priv fn comment_end(src: [u8], at: u64) -> u64 {
+    let n = src.len()
+    let i = at
+    if i < n && src[i] == '>' { return i + 1 }
+    if i + 1 < n && src[i] == '-' && src[i + 1] == '>' { return i + 2 }
+    loop {
+        i = std.bytes.find(src, i, n, "--")
+        while i < n && src[i] == '-' { i += 1 }
+        if i < n && src[i] == '>' { return i + 1 }
+        if i + 1 < n && src[i] == '!' && src[i + 1] == '>' { return i + 2 }
+        if i >= n { return n }
+    }
+}
+
+@derive(Copy)
+priv enum AttrStep {
+    /// An attribute, as the ranges of its name and its raw value in the source.
+    Attr { from: u64, to: u64, value_from: u64, value_to: u64 }
+    /// The `>` of the tag.
+    End { self_closing: bool }
+    Eof
+}
+
+priv fn ends_name(b: u8) -> bool { std.text.is_ascii_space(b) || b == '/' || b == '>' }
+
+priv fn skip_space(src: [u8], mut at: u64) {
+    while at < src.len() && std.text.is_ascii_space(src[at]) { at += 1 }
+}
+
+/// Reads the next attribute of the tag `at` is in, or its end, and moves `at` past it.
+priv fn next_attr(src: [u8], mut at: u64) -> AttrStep {
+    let n = src.len()
+    let slash = false
+    while at < n && (src[at] == '/' || std.text.is_ascii_space(src[at])) {
+        slash = src[at] == '/'
+        at += 1
+    }
+    if at < n && src[at] == '>' {
+        at += 1
+        return .End { self_closing: slash }
+    }
+    if at >= n { return .Eof }
+
+    let from = at
+    // A leading `=` belongs to the name.
+    at += 1
+    while at < n && src[at] != '=' && !ends_name(src[at]) { at += 1 }
+    let to = at
+    skip_space(src, mut at)
+    if at >= n || src[at] != '=' { return .Attr { from, to, value_from: to, value_to: to } }
+    at += 1
+    skip_space(src, mut at)
+    if at >= n { return .Eof }
+
+    let quote = src[at]
+    if quote == '"' || quote == '\'' {
+        let value_from = at + 1
+        let value_to = std.bytes.find_byte(src, value_from, n, quote)
+        if value_to == n { at = n; return .Eof }
+        at = value_to + 1
+        return .Attr { from, to, value_from, value_to }
+    }
+    let value_from = at
+    while at < n && src[at] != '>' && !std.text.is_ascii_space(src[at]) { at += 1 }
+    .Attr { from, to, value_from, value_to: at }
+}
+
+/// Moves `at`, just after the start tag of the raw text element `name`, past its end tag. Without
+/// one, everything to the end goes.
+priv fn skip_raw_text(src: [u8], mut at: u64, name: str) {
+    let n = src.len()
+    // In a script, `<!-- <script>` hides one `</script>`, until a `-->`.
+    let comment = false
+    let hidden = false
+    loop {
+        if !comment { at = std.bytes.find_byte(src, at, n, '<') }
+        if at >= n { return }
+        if tag_at(src, at, "</", name) {
+            if !hidden {
+                let _ = next_markup(src, mut at)
+                return
+            }
+            hidden = false
+        } else if name == "script" {
+            let rest = src[at..]
+            if std.bytes.starts_with(rest, b"<!--") {
+                comment = true
+            } else if comment && std.bytes.starts_with(rest, b"-->") {
+                comment = false
+                hidden = false
+            } else if comment && tag_at(src, at, "<", name) {
+                hidden = true
+            }
+        }
+        at += 1
+    }
+}
+
+/// Whether `mark` and then the whole tag name `name` stand at `at`.
+priv fn tag_at(src: [u8], at: u64, mark: str, name: str) -> bool {
+    let from = at + mark.len()
+    let to = from + name.len()
+    to < src.len()
+        && ends_name(src[to])
+        && std.bytes.starts_with(src[at..], mark)
+        && std.bytes.eq_ignore_ascii_case(src, from, to, name)
+}
+
+/// Moves `at`, just after the start tag `name`, past the matching end tag, counting nested elements
+/// of the same name. Without one, everything to the end goes.
+priv fn skip_element(src: [u8], mut at: u64, name: str, attrs_at: u64) {
+    if has(VOID, name) { return }
+    let n = src.len()
+    // In SVG and MathML a tag can close itself, and `style` or `title` are ordinary elements.
+    let foreign = name == "svg" || name == "math"
+    if foreign && closes_itself(src, attrs_at) { return }
+    let depth: u64 = 1
+    while depth > 0 {
+        at = std.bytes.find_byte(src, at, n, '<')
+        if at == n { return }
+        match next_markup(src, mut at) {
+            .Start { name: inner, attrs_at: inner_attrs } => {
+                if inner == name {
+                    if !(foreign && closes_itself(src, inner_attrs)) { depth += 1 }
+                } else if !foreign && has(RAW_TEXT, inner) {
+                    skip_raw_text(src, mut at, inner)
+                }
+            }
+            .End { name: inner } => if inner == name { depth -= 1 }
+            .Text | .Nothing => {}
+        }
+    }
+}
+
+/// Whether the tag whose attributes start at `attrs_at` ends in `/>`.
+priv fn closes_itself(src: [u8], attrs_at: u64) -> bool {
+    let at = attrs_at
+    loop {
+        match next_attr(src, mut at) {
+            .Attr { .. } => {}
+            .End { self_closing } => return self_closing,
+            .Eof => return false,
+        }
+    }
+}
+
+/// Writes the start tag `name` when the policy allows it, after the end tags it implies.
+priv fn write_start(
+    mut out: std.bytes.Bytes,
+    mut open: Vec<str>,
+    policy: Policy,
+    name: str,
+    src: [u8],
+    attrs_at: u64,
+) {
+    let .Some(rule) = policy.tags.get_view_str(name) else { return }
+    let .Some(keep) = kept_open(open, name) else { return }
+    close_down_to(mut out, mut open, keep)
+    let void = has(VOID, name)
+    if !void && open.len() >= MAX_DEPTH { return }
+
+    if name == "input" {
+        write_checkbox(mut out, src, attrs_at)
+        return
+    }
+    out.push_byte('<')
+    out.push_str(name)
+    write_attrs(mut out, policy, rule, name, src, attrs_at)
+    out.push_byte('>')
+    if !void { open.push(name.clone()) }
+}
+
+priv fn close_down_to(mut out: std.bytes.Bytes, mut open: Vec<str>, keep: u64) {
+    let i = open.len()
+    while i > keep {
+        i -= 1
+        out.push_str("</")
+        out.push_str(open[i])
+        out.push_byte('>')
+    }
+    open.truncate(keep)
+}
+
+/// Writes a GFM task box for an `<input type="checkbox">`, and nothing for any other input.
+priv fn write_checkbox(mut out: std.bytes.Bytes, src: [u8], attrs_at: u64) {
+    let at = attrs_at
+    let kind: Option<bool> = .None
+    let checked = false
+    while next_attr(src, mut at) is .Attr { from, to, value_from, value_to } {
+        if kind is .None && std.bytes.eq_ignore_ascii_case(src, from, to, "type") {
+            kind = .Some(std.bytes.eq_ignore_ascii_case(src, value_from, value_to, "checkbox"))
+        }
+        if std.bytes.eq_ignore_ascii_case(src, from, to, "checked") { checked = true }
+    }
+    if kind is .Some(true) {
+        out.push_str("<input type=\"checkbox\"")
+        if checked { out.push_str(" checked=\"\"") }
+        out.push_str(" disabled=\"\">")
+    }
+}
+
+/// Writes the attributes `rule` and `policy` allow. The first of two with one name counts, as in a
+/// browser, even when its value is refused.
+priv fn write_attrs(
+    mut out: std.bytes.Bytes,
+    policy: Policy,
+    rule: Rule,
+    tag: str,
+    src: [u8],
+    attrs_at: u64,
+) {
+    let .Some(any) = policy.tags.get_view_str("*") else { return }
+    let is_link = tag == "a" || tag == "area"
+    let linked = false
+    let seen: Vec<str> = []
+    let at = attrs_at
+    while next_attr(src, mut at) is .Attr { from, to, value_from, value_to } {
+        let .Some(name) = allowed_attr(policy, rule, any, is_link, src[from..to]) else { continue }
+        if has(seen, name) { continue }
+        seen.push(name.clone())
+        let value = decoded(src[value_from..value_to], .Attribute)
+        let kept: Option<str> = if name == "class" {
+            allowed_classes(value, rule.classes, any.classes)
+        } else if name == "id" || name == "name" {
+            if value.is_empty() { .None } else { .Some(prefixed(value, policy.id_prefix ?? "")) }
+        } else if has(URL_ATTRS, name) {
+            allowed_url(value, policy)
+        } else {
+            .Some(value)
+        }
+        if kept is .Some(text) {
+            linked = linked || name == "href"
+            write_attr(mut out, name, text)
+        }
+    }
+    if is_link && linked && !policy.link_rel.is_empty() { write_attr(mut out, "rel", policy.link_rel) }
+}
+
+priv fn write_attr(mut out: std.bytes.Bytes, name: str, value: str) {
+    out.push_byte(' ')
+    out.push_str(name)
+    out.push_str("=\"")
+    push_escaped(mut out, value)
+    out.push_byte('"')
+}
+
+/// The policy's spelling of the attribute `raw`, when it is allowed.
+priv fn allowed_attr(policy: Policy, rule: Rule, any: Rule, is_link: bool, raw: [u8]) -> Option<str> {
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(raw))
+    let ok = if name == "class" {
+        !rule.classes.is_empty() || !any.classes.is_empty()
+    } else if name == "id" || (name == "name" && is_link) {
+        policy.id_prefix is .Some(_)
+    } else if name == "rel" && is_link && !policy.link_rel.is_empty() {
+        false
+    } else {
+        has(rule.attrs, name) || has(any.attrs, name)
+    }
+    if ok { .Some(name) } else { .None }
+}
+
+/// The words of `value` that `classes` or `more` allow, or `.None` when none is.
+priv fn allowed_classes(value: str, classes: [str], more: [str]) -> Option<str> {
+    let kept = [
+        word.clone()
+        for word in std.text.split_whitespace(value)
+        if matches_class(classes, word) || matches_class(more, word)
+    ]
+    if kept.is_empty() { .None } else { .Some(std.text.join(kept, " ")) }
+}
+
+priv fn matches_class(classes: [str], word: str) -> bool {
+    for class in classes {
+        let last = class.len() - 1
+        if class == word || (class.byte(last) == '*' && word.starts_with(class[..last])) { return true }
+    }
+    false
+}
+
+priv fn prefixed(id: str, prefix: str) -> str {
+    if id.starts_with(prefix) { id.clone() } else { "$prefix$id" }
+}
+
+/// The URL `value` as a browser would load it, when the policy allows it. The check runs on the
+/// very text that is written, after the characters a browser skips have been taken out.
+priv fn allowed_url(value: str, policy: Policy) -> Option<str> {
+    let bare = std.bytes.Bytes.with_capacity(value.len())
+    for b in std.bytes.of_str(value) {
+        if !(std.text.is_ascii_space(b) && b != ' ') { bare.push_byte(b) }
+    }
+    let url = std.text.trim_matches(bare.into_str_lossy(), " ")
+    if scheme_of(url) is .None {
+        match policy.relative {
+            .Deny => return .None,
+            .Resolve { base } => {
+                let .Ok(whole) = try std.url.resolve(base, url) else { return .None }
+                url = whole.href()
+            }
+            .Allow => {
+                if names_host(url) {
+                    // Chromium on Windows reads `\\host\share` as a `file` URL.
+                    let ok = url.starts_with("//") && has(policy.schemes, "https")
+                    return if ok { .Some(url) } else { .None }
+                }
+                let .Some(prefix) = policy.id_prefix else { return .Some(url) }
+                if !url.starts_with("#") || url.len() == 1 { return .Some(url) }
+                let id = url[1..].clone()
+                return .Some("#${prefixed(id, prefix)}")
+            }
+        }
+    }
+    let .Some(scheme) = scheme_of(url) else { return .None }
+    // Without its slashes, `https:x` is relative to a page that has the same scheme.
+    let whole = !has(HOST_SCHEMES, scheme) || url[scheme.len()..].starts_with("://")
+    if whole && has(policy.schemes, scheme) { .Some(url) } else { .None }
+}
+
+/// The text before the first `:` in lower case, or `.None` when a `/`, `?` or `#` comes first. It
+/// needn't be a well-formed scheme: a colon after anything else has no business in a link. A `|`
+/// gives a scheme no policy allows, since Chromium on Windows reads `C|/x` as a `file` URL.
+priv fn scheme_of(url: str) -> Option<str> {
+    let bytes: [u8] = url
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '|' { return .Some("|") }
+        if b == ':' { return .Some(std.text.ascii_lower_str(url[..i].clone())) }
+        if b == '/' || b == '?' || b == '#' { return .None }
+    }
+    .None
+}
+
+/// Whether a URL without a scheme starts like `//host`. A browser takes `\` for `/` there.
+priv fn names_host(url: str) -> bool {
+    let bytes: [u8] = url
+    bytes.len() > 1 && (bytes[0] == '/' || bytes[0] == '\\') && (bytes[1] == '/' || bytes[1] == '\\')
+}
+
+/// `raw` with its character references decoded and line ends as `\n`. Other control characters go,
+/// among them NUL and the escapes that switch character sets in ISO-2022-JP.
+priv fn decoded(raw: [u8], context: DecodeContext) -> str {
+    let buffer = std.bytes.Bytes.with_capacity(raw.len())
+    decode_entities_into(raw, context, mut buffer)
+    let text = buffer.view_of()
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text[i]
+        if b == '\r' {
+            if i + 1 == text.len() || text[i + 1] != '\n' { out.push_byte('\n') }
+        } else if b >= ' ' && b != 0x7F || std.text.is_ascii_space(b) {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Appends `text` with every character that means something to an HTML parser escaped.
+priv fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        let escape = match bytes[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            '`' => "&#96;",
+            _ => "",
+        }
+        if !escape.is_empty() {
+            out.push_bytes(bytes[from..i])
+            out.push_str(escape)
+            from = i + 1
+        }
+    }
+    out.push_bytes(bytes[from..])
+}

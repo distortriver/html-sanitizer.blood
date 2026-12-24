@@ -1,0 +1,7 @@
+/// `html_sanitizer`: cleans untrusted HTML against an allowlist policy. Pure Blood: `caps: []`,
+/// no dependencies, no FFI.
+Package {
+    name: "html_sanitizer"
+    version: "0.1.0"
+    caps: []
+}

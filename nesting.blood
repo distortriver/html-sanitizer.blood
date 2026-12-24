@@ -1,0 +1,114 @@
+/// Which open elements a tag closes. These are the parts of the HTML tree construction rules
+/// (WHATWG HTML §13.2.6) that decide whether a browser reads balanced tags back as the same tree.
+/// Safety doesn't rest on them: a tag this package writes is allowed wherever a browser moves it.
+/// Tags that no policy can allow are left out, since they are never open.
+namespace html_sanitizer
+
+/// Start tags that close an open `p`.
+priv const CLOSES_P: [str; 39] = [
+    "address", "article", "aside", "blockquote", "center", "dd", "details", "dialog", "dir", "div",
+    "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5",
+    "h6", "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "pre",
+    "search", "section", "summary", "table", "ul",
+]
+
+/// Elements that an open `p` isn't looked for beyond.
+priv const P_STOPS: [str; 7] = ["button", "caption", "marquee", "select", "table", "td", "th"]
+
+/// Elements that an open `li`, `dd` or `dt` isn't looked for beyond.
+priv const ITEM_STOPS: [str; 47] = [
+    "area", "article", "aside", "blockquote", "button", "caption", "center", "col", "colgroup",
+    "dd", "details", "dir", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1",
+    "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "li", "listing", "main", "marquee", "menu",
+    "nav", "ol", "pre", "search", "section", "select", "summary", "table", "tbody", "td", "tfoot",
+    "th", "thead", "tr", "ul",
+]
+
+/// Elements that an open `a`, `nobr` or enclosing `table` isn't looked for beyond.
+priv const CELLS: [str; 4] = ["caption", "marquee", "td", "th"]
+
+priv const HEADINGS: [str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"]
+
+/// Elements whose end tag a ruby annotation implies.
+priv const RUBY_CLOSES: [str; 10] = [
+    "dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc",
+]
+
+/// The elements a part of a table may sit in; empty for any other tag.
+priv fn table_parents(tag: str) -> Vec<str> {
+    match tag {
+        "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => ["table"],
+        "col" => ["colgroup", "table"],
+        "tr" => ["tbody", "tfoot", "thead", "table"],
+        "td" | "th" => ["tr", "tbody", "tfoot", "thead", "table"],
+        _ => [],
+    }
+}
+
+/// How many of the elements in `open` stay open when the start tag `tag` arrives, or `.None` when a
+/// browser would ignore the tag, as it does a `td` outside a table or a `form` in another.
+///
+/// Asked again about what stays open, it closes nothing more: that makes `clean` idempotent.
+priv fn kept_open(open: [str], tag: str) -> Option<u64> {
+    let parents = table_parents(tag)
+    if !parents.is_empty() {
+        let i = open.len()
+        while i > 0 {
+            if has(parents, open[i - 1]) { return .Some(i) }
+            i -= 1
+        }
+        return .None
+    }
+    if tag == "form" && has(open, "form") { return .None }
+
+    let keep = open.len()
+    if has(CLOSES_P, tag) { keep = close_nearest(open, keep, ["p"], P_STOPS) }
+    match tag {
+        "li" => { keep = close_nearest(open, keep, ["li"], ITEM_STOPS) }
+        "dd" | "dt" => { keep = close_nearest(open, keep, ["dd", "dt"], ITEM_STOPS) }
+        "a" => { keep = close_nearest(open, keep, ["a"], CELLS) }
+        "nobr" => { keep = close_nearest(open, keep, ["nobr"], CELLS) }
+        "button" => { keep = close_nearest(open, keep, ["button"], P_STOPS) }
+        "table" => { keep = close_nearest(open, keep, ["table"], CELLS) }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => { keep = close_top(open, keep, HEADINGS) }
+        "optgroup" | "option" => { keep = close_top(open, keep, ["option"]) }
+        "rb" | "rp" | "rt" | "rtc" => {
+            if close_nearest(open, keep, ["ruby"], P_STOPS) < keep {
+                keep = close_top(open, keep, RUBY_CLOSES)
+            }
+        }
+        _ => {}
+    }
+    .Some(keep)
+}
+
+/// The length that leaves out the topmost of `names` in `open[..from]`, or `from` when one of
+/// `stops` comes first or there is none.
+priv fn close_nearest(open: [str], from: u64, names: [str], stops: [str]) -> u64 {
+    let i = from
+    while i > 0 {
+        i -= 1
+        if has(names, open[i]) { return i }
+        if has(stops, open[i]) { return from }
+    }
+    from
+}
+
+/// The length that leaves out every one of `names` on top of `open[..from]`.
+priv fn close_top(open: [str], from: u64, names: [str]) -> u64 {
+    let keep = from
+    while keep > 0 && has(names, open[keep - 1]) { keep -= 1 }
+    keep
+}
+
+/// How many elements stay open after the end tag `tag`, or `.None` when it closes nothing. Only a
+/// table's own end tag closes a table.
+priv fn kept_after_end(open: [str], tag: str) -> Option<u64> {
+    let i = open.len()
+    while i > 0 {
+        i -= 1
+        if open[i] == tag { return .Some(i) }
+        if open[i] == "table" { return .None }
+    }
+    .None
+}

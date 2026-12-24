@@ -1,0 +1,191 @@
+// Payloads from test/fixtures/expect.mjs of DOMPurify (https://github.com/cure53/DOMPurify),
+// Copyright Cure53 and other contributors. The expected results are this package's own.
+//
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
+// the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+namespace html_sanitizer
+
+priv const DOMPURIFY: [(str, str); 61] = [
+    (
+        "<b href=\"javascript:alert(1)\" title=\"javascript:alert(2)\"></b>",
+        "<b title=\"javascript:alert(2)\"></b>",
+    ),
+    (
+        "<img src=\"data:,123\"><audio src=\"data:,456\"></audio><video src=\"data:,789\"></video><source src=\"data:,012\"><div src=\"data:,345\">",
+        "<img><div></div>",
+    ),
+    (
+        "<img src=x name=createElement><img src=y id=createElement>",
+        "<img src=\"x\"><img src=\"y\">",
+    ),
+    ("123<a href='\u{2028}javascript:alert(1)'>I am a dolphin!</a>", "123<a>I am a dolphin!</a>"),
+    ("<a href=data:,evilnastystuff>clickme</a>", "<a>clickme</a>"),
+    (
+        "<a href=\"#some-code-here\" id=\"location\">invisible",
+        "<a href=\"#some-code-here\" rel=\"noopener noreferrer nofollow\">invisible</a>",
+    ),
+    (
+        "<listing>&lt;img onerror=\"alert(1);//\" src=x&gt;<t t></listing>",
+        "&lt;img onerror=&quot;alert(1);//&quot; src=x&gt;",
+    ),
+    ("<img src=x id/=' onerror=alert(1)//'>", "<img src=\"x\">"),
+    ("<textarea>@shafigullin</textarea><!--</textarea><img src=x onerror=alert(1)>-->", ""),
+    (
+        "<b><noscript><!-- </noscript><img src=x onerror=alert(1) --></noscript>",
+        "<b><img src=\"x\"></b>",
+    ),
+    (
+        "<b><noscript><a alt=\"</noscript><img src=x onerror=alert(1)>\"></noscript>",
+        "<b><img src=\"x\">&quot;&gt;</b>",
+    ),
+    (
+        "<body><template><s><template><s><img src=x onerror=alert(1)>@shafigullin</s></template></s></template>",
+        "",
+    ),
+    ("<a href=\"\u{1}java\u{3}script:alert(1)\">@shafigullin<a>", "<a>@shafigullin</a><a></a>"),
+    ("\u{1}<option><style></option></select><b><img src=x onerror=alert(1)></style></option>", ""),
+    ("<option><iframe></select><b><script>alert(1)</script>", ""),
+    ("<b><style><style/><img src=x onerror=alert(1)>", "<b></b>"),
+    ("<b><style><style////><img src=x onerror=alert(1)></style>", "<b></b>"),
+    (
+        "<image name=body><image name=adoptNode>@mmrupp<image name=firstElementChild><svg onload=alert(1)>",
+        "@mmrupp",
+    ),
+    (
+        "<image name=body><img src=x><svg onload=alert(1); autofocus>, <keygen onfocus=alert(1); autofocus>",
+        "<img src=\"x\">",
+    ),
+    (
+        "<div onmouseout=\"javascript:alert(/superevr/)\" x=yscript: n>@superevr</div>",
+        "<div>@superevr</div>",
+    ),
+    (
+        "<isindex x=\"javascript:\" onmouseover=\"alert(1)\" label=\"variation of bypass by @giutro\">",
+        "",
+    ),
+    ("<form action=\"javasc\nript:alert(1)\"><button>XXX</button></form>", "XXX"),
+    (
+        "<div id=\"1\"><form id=\"foobar\"></form><button form=\"foobar\" formaction=\"javascript:alert(1)\">X</button>//[\"'`-->]]>]</div>",
+        "<div>X//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"29\"><link rel=stylesheet href=data:,*%7bx:expression(alert(29))%7d//[\"'`-->]]>]</div>",
+        "<div>]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"37\"><!--<img src=\"--><img src=x onerror=alert(37)//\">//[\"'`-->]]>]</div>",
+        "<div><img src=\"x\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"38\"><comment><img src=\"</comment><img src=x onerror=alert(38)//\">//[\"'`-->]]>]</div><div id=\"39\"><!-- up to Opera 11.52, FF 3.6.28 -->",
+        "<div><img src=\"&lt;/comment&gt;&lt;img src=x onerror=alert(38)//\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div><div></div>",
+    ),
+    (
+        "<![><img src=\"]><img src=x onerror=alert(39)//\">",
+        "<img src=\"]&gt;&lt;img src=x onerror=alert(39)//\">",
+    ),
+    (
+        "<div id=\"40\"><style><img src=\"</style><img src=x onerror=alert(40)//\">//[\"'`-->]]>]</div>",
+        "<div><img src=\"x\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"42\"><head><base href=\"javascript://\"/></head><body><a href=\"/. /,alert(42)//#\">XXX</a></body>//[\"'`-->]]>]</div>",
+        "<div><a href=\"/. /,alert(42)//#\" rel=\"noopener noreferrer nofollow\">XXX</a>//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"57\"><b <script>alert(57)//</script>0</script></b>//[\"'`-->]]>]</div>",
+        "<div><b>alert(57)//0</b>//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"58\"><b><script<b></b><alert(58)</script </b></b>//[\"'`-->]]>]</div>",
+        "<div><b></b>//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"62\"><!-- IE 6-8 -->\n<x '=\"foo\"><x foo='><img src=x onerror=alert(62)//'>\n<!-- IE 6-9 -->\n<! '=\"foo\"><x foo='><img src=x onerror=alert(2)//'>\n<? '=\"foo\"><x foo='><img src=x onerror=alert(3)//'>//[\"'`-->]]>]</div>",
+        "<div>\n\n\n\n//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"64\"><!DOCTYPE x[<!ENTITY x SYSTEM \"http://html5sec.org/test.xxe\">]><y>&x;</y>//[\"'`-->]]>]</div>",
+        "<div>]&gt;&amp;x;//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"75\"><script<{alert(75)}/></script </>//[\"'`-->]]>]</div>",
+        "<div>//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"91\">[A]\n<? foo=\"><script>alert(91)</script>\">\n<! foo=\"><script>alert(91)</script>\">\n</ foo=\"><script>alert(91)</script>\">\n[B]\n<? foo=\"><x foo='?><script>alert(91)</script>'>\">\n[C]\n<! foo=\"[[[x]]\"><x foo=\"]foo><script>alert(91)</script>\">\n[D]\n<% foo><x foo=\"%><script>alert(91)</script>\">//[\"'`-->]]>]</div>",
+        "<div>[A]\n&quot;&gt;\n&quot;&gt;\n&quot;&gt;\n[B]\n&quot;&gt;\n[C]\n\n[D]\n&lt;% foo&gt;//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"102\"><img src=\"x` `<script>alert(102)</script>\"` `>//[\"'`-->]]>]</div>",
+        "<div><img src=\"x&#96; &#96;&lt;script&gt;alert(102)&lt;/script&gt;\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"106\"><img src onerror /\" '\"= alt=alert(106)//\">//[\"'`-->]]>]</div>",
+        "<div><img src=\"\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"108\"><!-- IE 5-8 standards mode -->\n<a href=http://foo.bar/#x=`y></a><img alt=\"`><img src=xx onerror=alert(108)></a>\">\n<!-- IE 5-9 standards mode -->\n<!a foo=x=`y><img alt=\"`><img src=xx onerror=alert(2)//\">\n<?a foo=x=`y><img alt=\"`><img src=xx onerror=alert(3)//\">//[\"'`-->]]>]</div>",
+        "<div>\n<a href=\"http://foo.bar/#x=&#96;y\" rel=\"noopener noreferrer nofollow\"></a><img alt=\"&#96;&gt;&lt;img src=xx onerror=alert(108)&gt;&lt;/a&gt;\">\n\n<img alt=\"&#96;&gt;&lt;img src=xx onerror=alert(2)//\">\n<img alt=\"&#96;&gt;&lt;img src=xx onerror=alert(3)//\">//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"133\"><!-- `<img/src=xxx onerror=alert(133)//--!>//[\"'`-->]]>]</div>",
+        "<div>//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<div id=\"134\"><xmp>\n<%\n</xmp>\n<img alt='%></xmp><img src=xx onerror=alert(134)//'>\n\n<script>\nx='<%'\n</script> %>/\nalert(2)\n</script>\n\nXXX\n<style>\n*['<!--']{}\n</style>\n-->{}\n*{color:red}</style>//[\"'`-->]]>]</div>",
+        "<div>\n<img alt=\"%&gt;&lt;/xmp&gt;&lt;img src=xx onerror=alert(134)//\">\n\n %&gt;/\nalert(2)\n\n\nXXX\n\n--&gt;{}\n*{color:red}//[&quot;&#39;&#96;--&gt;]]&gt;]</div>",
+    ),
+    (
+        "<svg></p><textarea><title><style></textarea><img src=x onerror=alert(1)></style></title></svg>",
+        "",
+    ),
+    ("<svg></p><title><a id=\"</title><img src=x onerror=alert()>\"></textarea></svg>", ""),
+    ("<math></p><textarea><mi><style></textarea><img src=x onerror=alert(1)></mi></math>", ""),
+    ("<svg></p><title><template><style></title><img src=x onerror=alert(1)>", ""),
+    ("<math></br><textarea><mtext><template><style></textarea><img src=x onerror=alert(1)>", ""),
+    ("<svg></p><math><title><style><img src=x onerror=alert(1)></style></title>", ""),
+    ("<svg><p><style><g title=\"</style><img src=x onerror=alert(1)>\">", ""),
+    (
+        "<svg><foreignobject><p><style><p title=\"</style><iframe onload&#x3d;alert(1)<!--\"></style>",
+        "",
+    ),
+    (
+        "<math><annotation-xml encoding=\"text/html\"><p><style><p title=\"</style><iframe onload&#x3d;alert(1)<!--\"></style>",
+        "",
+    ),
+    ("<xmp><svg><b><style><b title='</style><img>'>", ""),
+    ("<noembed><svg><b><style><b title='</style><img>'>", ""),
+    ("<form><math><mtext></form><form><mglyph><style><img src=x onerror=alert(1)>", ""),
+    ("<math><mtext><table><mglyph><style><math href=javascript:alert(1)>CLICKME</math>", ""),
+    (
+        "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
+        "",
+    ),
+    (
+        "<form><math><mtext></form><form><mglyph><svg><mtext><style><path id=\"</style><img onerror=alert(1) src>\">",
+        "",
+    ),
+    (
+        "<math><mtext><table><mglyph><svg><mtext><style><path id=\"</style><img onerror=alert(1) src>\">",
+        "",
+    ),
+    (
+        "<math><mtext><h1><a><h6></a></h6><mglyph><svg><mtext><style><a title=\"</style><img src onerror='alert(1)'>\"></style></h1>",
+        "",
+    ),
+    (
+        "a<svg><xss><desc><noscript>&lt;/noscript>&lt;/desc>&lt;s>&lt/s>&lt;style>&lt;a title=\"&lt;/style>&lt;img src onerror=alert(1)>\">",
+        "a",
+    ),
+    (
+        "<math><mtext><option><FAKEFAKE><option></option><mglyph><svg><mtext><style><a title=\"</style><img src='#' onerror='alert(1)'>\">",
+        "",
+    ),
+    ("<b is=\"foo\">bar</b>", "<b>bar</b>"),
+    ("<select><template><img src=x onerror=alert(1)></template></select>", ""),
+]
+
+test "DOMPurify's payloads" {
+    for (input, want) in DOMPURIFY { std.test.assert_eq_str(input, clean(input), want) }
+}

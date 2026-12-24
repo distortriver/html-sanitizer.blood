@@ -1,0 +1,19 @@
+html-sanitizer.blood is under the MIT License, see LICENSE. These parts come from others.
+
+entity.blood and entity_table.blood come from Blood's pkg/html
+(https://github.com/anomalyco/blood), under the terms in LICENSE:
+Copyright (c) 2026 Anomaly
+
+tests/ammonia_tests.blood holds cases from ammonia
+(https://github.com/rust-ammonia/ammonia), under the terms in LICENSE:
+Copyright (c) 2015-2022 The ammonia Developers
+
+Two test files, which no build includes, have licences of their own:
+
+tests/dompurify_tests.blood holds payloads from DOMPurify
+(https://github.com/cure53/DOMPurify), Copyright Cure53 and other contributors,
+used under the Mozilla Public License 2.0: https://mozilla.org/MPL/2.0/
+
+tests/owasp_tests.blood holds vectors from the OWASP XSS Filter Evasion Cheat
+Sheet, Copyright Cheat Sheets Series Team, used under Creative Commons
+Attribution-ShareAlike 4.0: https://creativecommons.org/licenses/by-sa/4.0/
