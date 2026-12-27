@@ -143,13 +143,14 @@ test "the check itself finds faults" {
     }
 }
 
-/// The best of five times to clean `input`.
-priv fn best_ns(input: str) -> u64 {
+/// The best of five times to clean `input`, or the first one below `enough`.
+priv fn best_ns(input: str, enough: u64) -> u64 {
     let best = std.u64.MAX
     for _ in 0..5 {
         let from = std.perf.now_ns()
         let _ = clean(input)
         best = std.num.min(best, std.perf.now_ns() - from)
+        if best < enough { break }
     }
     best
 }
@@ -160,10 +161,11 @@ test "time grows with the length of hostile input" {
         "&#x1", "&amp", "&notit", "<svg>", "<svg a=b/>", "<script>", "<script><!--", "<!--<script>", "<style></styl",
         "\"", "'", "\r", "\u{0}", "a:", "<b class='x", "<a href=x", "<div><p>", "<td>", "<b><b-b>", "<a href=", "é",
     ] {
-        let small = best_ns(piece.repeat(60_000 / piece.len()))
-        let large = best_ns(piece.repeat(240_000 / piece.len()))
+        let small = best_ns(piece.repeat(60_000 / piece.len()), 0)
         // Linear is 4 times, quadratic 16. A failure names the piece and both times.
-        let verdict = if large < 9 * small + 2_000_000 { "linear" } else { "$small ns, then $large ns" }
+        let limit = 9 * small + 2_000_000
+        let large = best_ns(piece.repeat(240_000 / piece.len()), limit)
+        let verdict = if large < limit { "linear" } else { "$small ns, then $large ns" }
         std.test.assert_eq_str(piece, verdict, "linear")
     }
     assert clean("<b${" title=x lang=y z=w".repeat(12_000)}>") == "<b title=\"x\" lang=\"y\"></b>"
