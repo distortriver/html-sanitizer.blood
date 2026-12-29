@@ -4,6 +4,7 @@
 [![release](https://img.shields.io/github/v/tag/distortriver/html-sanitizer.blood?label=release&color=dc1f3a)](https://github.com/distortriver/html-sanitizer.blood/releases)
 [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-dc1f3a)](https://blood-lang.org)
 [![license](https://img.shields.io/github/license/distortriver/html-sanitizer.blood?color=dc1f3a)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/distortriver/html-sanitizer.blood.svg)](https://bloodpkg.org/pkg/distortriver/html-sanitizer.blood/)
 
 Clean untrusted HTML in [Blood](https://blood-lang.org): comments, rendered Markdown, anything a user typed and a browser
 will show. The Blood counterpart of [ammonia](https://github.com/rust-ammonia/ammonia),
