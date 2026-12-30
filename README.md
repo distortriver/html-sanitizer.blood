@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/distortriver/html-sanitizer.blood/actions/workflows/ci.yml/badge.svg)](https://github.com/distortriver/html-sanitizer.blood/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/tag/distortriver/html-sanitizer.blood?label=release&color=dc1f3a)](https://github.com/distortriver/html-sanitizer.blood/releases)
-[![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-dc1f3a)](https://blood-lang.org)
+[![Blood 0.0.27](https://img.shields.io/badge/Blood-0.0.27-dc1f3a)](https://blood-lang.org)
 [![license](https://img.shields.io/github/license/distortriver/html-sanitizer.blood?color=dc1f3a)](LICENSE)
 
 Clean untrusted HTML in [Blood](https://blood-lang.org): comments, rendered Markdown, anything a user typed and a browser
@@ -17,7 +17,7 @@ will show. The Blood counterpart of [ammonia](https://github.com/rust-ammonia/am
 
 ## Install
 
-You need Blood 0.0.25. In your project:
+You need Blood 0.0.27. In your project:
 
 ```sh
 blood pkg add github:distortriver/html-sanitizer.blood@v0.1.0 --name html_sanitizer
